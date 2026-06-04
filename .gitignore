@@ -1,0 +1,4 @@
+*.pem
+.ansible/
+secrets.yml
+.env

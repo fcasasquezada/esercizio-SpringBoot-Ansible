@@ -1,0 +1,7 @@
+---
+springboot_repo_url: https://github.com/spring-projects/spring-petclinic.git
+springboot_repo_version: main
+springboot_install_dir: /opt/springboot-app
+springboot_service_name: springboot-app
+springboot_user: springboot
+springboot_port: 8080

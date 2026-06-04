@@ -1,0 +1,111 @@
+---
+- name: Install Java 21, Git and Maven
+  ansible.builtin.dnf:
+    name:
+      - java-21-amazon-corretto-headless
+      - git
+      - maven
+    state: present
+    update_cache: true
+
+- name: Ensure service user exists
+  ansible.builtin.user:
+    name: "{{ springboot_user }}"
+    system: true
+    shell: /sbin/nologin
+    create_home: true
+    home: "/home/{{ springboot_user }}"
+    state: present
+
+- name: Ensure install directory exists
+  ansible.builtin.file:
+    path: "{{ springboot_install_dir }}"
+    state: directory
+    owner: "{{ springboot_user }}"
+    group: "{{ springboot_user }}"
+    mode: "0755"
+
+- name: Clone Spring Boot application repository
+  ansible.builtin.git:
+    repo: "{{ springboot_repo_url }}"
+    dest: "{{ springboot_install_dir }}"
+    version: "{{ springboot_repo_version }}"
+    force: true
+  become_user: "{{ springboot_user }}"
+  register: git_clone
+
+- name: Detect maven wrapper presence
+  ansible.builtin.stat:
+    path: "{{ springboot_install_dir }}/mvnw"
+  register: mvnw_stat
+
+- name: Build application JAR
+  ansible.builtin.command:
+    cmd: "{{ (mvnw_stat.stat.exists | bool) | ternary('./mvnw', 'mvn') }} -B -DskipTests package"
+    chdir: "{{ springboot_install_dir }}"
+  become_user: "{{ springboot_user }}"
+  environment:
+    HOME: "/home/{{ springboot_user }}"
+    MAVEN_OPTS: -Xmx512m
+  register: mvn_build
+  changed_when: git_clone.changed
+
+- name: Locate produced fat JAR
+  ansible.builtin.find:
+    paths: "{{ springboot_install_dir }}/target"
+    patterns: "*.jar"
+    excludes:
+      - "*-sources.jar"
+      - "*-javadoc.jar"
+      - "original-*.jar"
+  register: jar_files
+
+- name: Fail if no JAR was produced
+  ansible.builtin.fail:
+    msg: "Maven build did not produce a runnable JAR in target/"
+  when: jar_files.matched == 0
+
+- name: Resolve JAR path fact
+  ansible.builtin.set_fact:
+    springboot_jar_path: "{{ (jar_files.files | sort(attribute='path') | last).path }}"
+
+- name: Install systemd unit for Spring Boot service
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ springboot_service_name }}.service"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=Spring Boot application ({{ springboot_service_name }})
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      Type=simple
+      User={{ springboot_user }}
+      WorkingDirectory={{ springboot_install_dir }}
+      ExecStart=/usr/bin/java -jar {{ springboot_jar_path }} --server.port={{ springboot_port }}
+      Restart=on-failure
+      RestartSec=5
+      SuccessExitStatus=143
+
+      [Install]
+      WantedBy=multi-user.target
+  notify: reload systemd
+
+- name: Flush handlers so systemd is reloaded before service start
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start Spring Boot service
+  ansible.builtin.systemd:
+    name: "{{ springboot_service_name }}"
+    enabled: true
+    state: started
+
+- name: Wait for application port to accept connections
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: "{{ springboot_port }}"
+    timeout: 180
+    state: started
